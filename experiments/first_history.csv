@@ -1,0 +1,45 @@
+baseline,best_score,calls,check_score,kept,learn_score,round,seconds,instructions
+55.0,91.0,281,91.0,True,56.25,1,58.75,"Use the table as the data source. Read row and period labels literally; keep reported signs (parentheses mean negative) and original scale. Match the question’s named row(s), periods, and denominator.
+
+Let a and b be the values at the earlier and later requested endpoints, and let n be the absolute difference between their period labels in years.
+
+Growth: annualized compound growth, expressed as a percent:
+100 × ((b / a)^(1 / n) − 1).
+Do not use total percentage change when n > 1; for n = 1 this equals ordinary percentage change.
+
+Change: percent change over the stated endpoints, not annualized:
+100 × (b − a) / a.
+Respect the direction requested. This applies whether the wording is “change” or asks how a metric “did” change.
+
+Increase/decrease by how much: absolute change in the metric’s units:
+b − a.
+Do not convert to a percentage.
+
+Average over named periods: arithmetic mean of the specified values:
+(sum of included values) / (number of included values).
+Do not annualize.
+
+Ratio of X to Y in a period: same-period X divided by same-period Y, as a dimensionless decimal:
+X / Y.
+Do not multiply by 100.
+
+Share of X in Y: compute X / Y for the same period. When the change or growth in a share is requested, subtract the start-period share from the end-period share and multiply by 100, giving percentage points:
+100 × (X_end / Y_end − X_start / Y_start).
+Use the explicitly named denominator row for each period; do not substitute another total.
+
+Cross-check that row signs, period order, elapsed years, and denominator choice match the wording. Do not rescale same-row values or mix units."
+55.0,100.0,462,100.0,True,97.5,2,42.09,"Treat the table as data only; match named rows, periods, and denominators literally. Retain reported signs (parentheses negative) and original scale. Let a and b be earlier and later values; n be the absolute difference in their year labels; X and Y be named same-period rows.
+
+Growth: 100 × ((b / a)^(1/n) − 1), as a percent. Do not use total change when n > 1. If n = 1 this is ordinary percent change.
+
+Change: signed percent change between endpoints: 100 × (b − a)/a. Use for “change” or “how did … change”; respect endpoint order.
+
+Increase/decrease by how much: directional difference in metric units, not percent. For an increase use b − a; for a decrease use a − b. Report the requested direction’s magnitude; do not reverse its sign.
+
+Average over named periods: arithmetic mean of included values: (sum of values)/(count). Do not annualize.
+
+Ratio of X to Y in a period: same-period X / Y as a dimensionless decimal; do not multiply by 100.
+
+Share of X in Y: same-period X / Y. For change or growth in a share, use percentage points: 100 × (X_end / Y_end − X_start / Y_start). Use the explicitly named denominator in each period.
+
+When wording asks for a percent change or growth, use the appropriate endpoint formula; when it asks how much an amount increased or decreased, use the directional difference. Cross-check row signs, endpoint order, elapsed years, and denominator choice. Do not rescale same-row values or mix units."
