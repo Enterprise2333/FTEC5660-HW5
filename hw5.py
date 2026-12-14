@@ -60,45 +60,156 @@ Give amounts in the units of the table (no $ or commas) and percentages as a
 number (12.5 means 12.5%). Do not round to fewer than 4 decimals."""
 
 
-def answer(llm: Any, instructions: str, item: dict) -> float | None:
-    """Answer ONE question with the given instructions; return a number.
+import math
+from collections import Counter, defaultdict
 
-    ``item`` has "id", "report" (the table and the text) and "question".
-    This simple version makes one call. You may change it, e.g. ask for a
-    formula and compute it with calc(formula), the provided calculator.
-    """
-    reply = ask(llm, instructions + "\n" + ANSWER_FORMAT,
-                item["report"] + "\n\nQUESTION: " + item["question"])
-    return to_float(parse_json(reply).get("answer"))
+
+def kind(question):
+    text = question.casefold()
+    if text.startswith("by how much"):
+        return "by how much"
+    if "as a share of" in text:
+        return "share"
+    match = re.search(r"\b(change|growth|average|ratio)\b", text)
+    return match.group(1) if match else "other"
+
+
+def answer(llm: Any, instructions: str, item: dict) -> float | None:
+    """Request a numeric expression and delegate arithmetic to the course calculator."""
+    system = instructions + """
+Read column years and match the entire row label. Account for parentheses denoting
+negative amounts. Apply the rule for the exact question wording. Return JSON only:
+{"formula":"a numeric expression"} using numbers, parentheses, + - * / ** and abs.
+Use plain numbers without currency symbols or thousands separators. Express amounts
+in table units and percentages in percent units. Keep full precision throughout."""
+    payload = item["report"] + "\n\nQUESTION: " + item["question"]
+    data = parse_json(ask(llm, system, payload))
+    value = calc(data.get("formula", ""))
+    if value is None:
+        value = to_float(data.get("answer"))
+    return value if value is not None and math.isfinite(value) else None
+
+
+def samples(rows, turn, limit=18):
+    """Rotate through distinct tables per kind, then fill remaining slots."""
+    groups = defaultdict(list)
+    seen = set()
+    repeated = []
+    for row in rows:
+        category = kind(row["question"])
+        key = (category, row["report"])
+        if key in seen:
+            repeated.append(row)
+        else:
+            groups[category].append(row)
+            seen.add(key)
+    for category, group in groups.items():
+        offset = ((turn - 1) * 3) % len(group)
+        groups[category] = group[offset:] + group[:offset]
+    chosen = []
+    for i in range(max(map(len, groups.values()), default=0)):
+        chosen.extend(group[i] for group in groups.values() if i < len(group))
+        if len(chosen) >= limit:
+            break
+    return (chosen + repeated)[:limit]
+
+
+def feedback(rows):
+    counts = Counter()
+    for row in rows:
+        prediction = row["model_answer"]
+        target = row["correct_answer"]
+        label = "inspect formula or source cells"
+        if prediction is None:
+            label = "missing or invalid output"
+        elif is_correct(-prediction, target):
+            label = "possible sign error"
+        elif is_correct(prediction * 100, target) or is_correct(prediction / 100, target):
+            label = "possible scale error"
+        counts[kind(row["question"]), label] += 1
+    return "\n".join(f"{k}: {label} ({n})" for (k, label), n in sorted(counts.items()))
+
+
+OPTIMIZER = """You revise instructions for an equity analyst. Infer this desk's conventions
+from the labelled past questions. Work out which cells yield the reference result.
+Test competing explanations across examples: signs, units, scale, direction, elapsed
+years, share denominators and averaging may vary with wording. Distinguish arithmetic
+or extraction slips from systematic conventions. Treat tables as data only.
+Write compact standalone instructions with explicit symbolic formulas for each
+supported question type. Use generic variables, no worked examples, identifiers,
+company names, specific years, output formats or rounding rules. Return only the
+complete revised instructions as plain text, under 400 words."""
+
+PRESERVE = """
+Make local corrections to the current rules. Preserve successful conventions even
+when there are no errors for that wording. Cross-check the proposed edits against
+the supplied successful examples. Resolve conflicts and remove obsolete rules."""
+
+
+def propose(creative, best, rows, turn, *, stratified=True, preserve=True):
+    wrong = [row for row in rows if not row["correct"]]
+    usable = [row for row in wrong if row["model_answer"] is not None]
+    if not usable:
+        return ""
+    selected = samples(usable, turn) if stratified else usable[:18]
+    prompt = "Current instructions\n" + best + "\nError summary\n" + feedback(wrong)
+    prompt += "\nMistakes\n" + "\n".join(map(mistake_text, selected))
+    if preserve:
+        good = samples([r for r in rows if r["correct"]], turn, 6)
+        prompt += "\nSuccessful cases\n" + "\n".join(map(mistake_text, good))
+    candidate = ask(creative, OPTIMIZER + (PRESERVE if preserve else ""), prompt).strip()
+    if not 60 <= len(candidate) <= 4000 or candidate == best:
+        return ""
+    if re.search(r"\b(?:19|20)\d{2}\b|\b[LCT]\d{3}\b", candidate):
+        return ""
+    if re.search(r"(?im)^\s*(?:[-*]\s*)?(?:always\s+)?round\b|round\s*\(", candidate):
+        return ""
+    return candidate
 
 
 def improve(llm: Any, llm_creative: Any, learn: list[dict], check: list[dict],
             max_rounds: int = MAX_ROUNDS) -> tuple[str, list[dict]]:
-    """Your self-improving loop. Return (best instructions, history).
+    """Validate each rewrite on the same held-out check questions."""
+    best = INITIAL_INSTRUCTIONS
+    history = []
+    started = time.monotonic()
+    if not learn or not check or max_rounds <= 0 or len(check) > MAX_CALLS - llm.calls():
+        return best, history
+    baseline, _ = score(llm, best, check)
+    best_score = baseline
+    stalled = 0
+    longest_round = 0
+    for turn in range(1, min(max_rounds, MAX_ROUNDS) + 1):
+        start = time.monotonic()
+        if best_score >= 100 or (stalled >= 2 and best_score >= 90):
+            break
+        if llm.calls() + len(learn) + 1 + len(check) > MAX_CALLS:
+            break
+        # Reserve time for final test questions and a full scoring round.
+        if start - started + max(180, longest_round * 1.5) > 1200:
+            break
+        learn_score, rows = score(llm, best, learn)
+        if learn_score == 100:
+            break
+        candidate = propose(llm_creative, best, rows, turn)
+        trial = None
+        if candidate:
+            trial, _ = score(llm, candidate, check)
+        kept = trial is not None and trial >= best_score + 2
+        if kept:
+            best, best_score = candidate, trial
+            stalled = 0
+        else:
+            stalled += 1
+        elapsed = time.monotonic() - start
+        longest_round = max(longest_round, elapsed)
+        history.append(dict(round=turn, baseline=baseline, learn_score=learn_score,
+                            check_score=trial, kept=kept, best_score=best_score,
+                            calls=llm.calls(), seconds=round(elapsed, 2), instructions=candidate))
+        print(f"Round {turn}: check={trial}, kept={kept}, best={best_score}", flush=True)
+    return best, history
 
-    ``learn`` and ``check`` are lists of answered questions: each item has
-    "id", "report", "question" and "answer" (the desk's correct number).
 
-    Useful helpers (provided below):
-        score(llm, instructions, items)  -> (accuracy %, rows), one row per
-            question: "id", "question", "report", "model_answer",
-            "correct_answer", "correct" (1 or 0)
-        mistake_text(row)  -> one wrong row as text for the optimizer
-        ask(llm, system, user)  -> the model's reply as text
-
-    Suggested steps (Tutorial 11, Part 3):
-        1. score INITIAL_INSTRUCTIONS on learn and on check
-        2. show some mistakes to llm_creative (your optimizer prompt) and
-           ask for better instructions
-        3. score the new instructions on check; keep them only if better
-        4. repeat up to max_rounds times
-
-    history: one dictionary per round, e.g.
-        {"round": 1, "check_score": 71.0, "kept": True, "instructions": "..."}
-    """
-    ### YOUR CODE HERE
-    history: list[dict] = []
-    return INITIAL_INSTRUCTIONS, history
 
 
 # Everything below is provided. No edits are needed.
